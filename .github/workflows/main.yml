@@ -1,0 +1,61 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Find the project (unzips the ZIP if that is what was uploaded)
+        run: |
+          if [ ! -f settings.gradle ]; then
+            zip=$(find . -maxdepth 1 -iname 'ArmoryDownloadManager*.zip' | sort -V | tail -n 1)
+            if [ -n "$zip" ]; then
+              mkdir -p _unzipped
+              unzip -q -o "$zip" -d _unzipped
+            fi
+          fi
+          settings=$(find . -name settings.gradle -not -path './.git/*' | head -n 1)
+          if [ -z "$settings" ]; then
+            echo "::error::Upload ArmoryDownloadManager.zip to the top level of this repository, then run the workflow again."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$settings")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build the APK
+        run: gradle -p "$PROJECT_DIR" assembleDebug --no-daemon --stacktrace
+
+      - name: Collect the APK
+        run: cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" ArmoryDownloadManager.apk
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ArmoryDownloadManager-APK
+          path: ArmoryDownloadManager.apk
+
+      - name: Publish the APK on the Releases page
+        if: github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" ArmoryDownloadManager.apk \
+            --target "$GITHUB_SHA" \
+            --title "Armory build ${{ github.run_number }}" \
+            --notes "Debug APK. If installing over an older build fails, uninstall the old one first."
